@@ -28,8 +28,9 @@
 // Determinism: every decision comes from the bar stream, the fills, and the
 // account — no clock, no Math.random, no environment. Client ids are derived
 // from the batch seq, so the two graded executions agree byte for byte.
-// Satellite quantities are tracked exactly from fills (matched by client id),
-// never estimated from prices, so a sell never exceeds what is held.
+// Satellite quantities are tracked exactly from fills (matched by client id)
+// — buys add, sells clear — never estimated from prices, so a sell never
+// exceeds what is held.
 //
 // Expected on the dev window (kit grader, to be confirmed): net PnL about
 // +$4.7, ~50 trades, max drawdown ~1.4%, 0 rejected orders.
@@ -96,6 +97,11 @@ await runBars({
           if (c !== null) peak[sym] = c;
         } else if (f.client_id.startsWith('x')) {
           held.delete(sym);
+        } else if (f.client_id.startsWith('y')) {
+          // A satellite sell clears the tracked leg only once its fill
+          // lands; a rejected sell leaves the leg held and tracked, so the
+          // next rotation re-sells it instead of silently losing it.
+          satQty[sym] = 0n;
         }
       } else if (f.client_id.startsWith('c')) {
         pendingBuy.delete(sym);
@@ -189,12 +195,14 @@ await runBars({
         });
         const leader = ranked[0] as Symbol;
         const target = leader !== satSym ? leader : (ranked[1] as Symbol);
-        if (satSym !== null && satQty[satSym] > 0n) {
-          sell(satSym, satQty[satSym], `y${seq}-${satSym}`);
-          satQty[satSym] = 0n;
-        }
+        // Sell the old leg; its tracked qty clears when the fill lands
+        // (step 1), so a refused sell is never silently forgotten. The buy
+        // of the new leader waits for the next bar only when the old leg is
+        // actually leaving (or there was no leg to sell).
+        const old = satSym;
+        const sold = old === null || satQty[old] <= 0n || sell(old, satQty[old], `y${seq}-${old}`);
         satSym = target;
-        satToBuy = true;
+        satToBuy = sold;
       }
     }
 
